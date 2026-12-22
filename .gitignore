@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.sqlite*
+*.db*
+*.jsonl*
+*.zst
+.private/
+.pytest_cache/
+.ruff_cache/
+*.safetensors
+*.html
+output/
+.env*
+*.json
+*.log
+dist/
+*.egg-info/

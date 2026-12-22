@@ -1,0 +1,17 @@
+[project]
+name = "agent-memory-profiling"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = ["atif[cli]==2.0.0", "orjson>=3.10", "zstandard>=0.23"]
+
+[project.optional-dependencies]
+local = ["mlx-lm>=0.25; sys_platform=='darwin'", "transformers<5", "huggingface-hub<1"]
+[dependency-groups]
+dev = ["pytest>=8","ruff>=0.9"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
