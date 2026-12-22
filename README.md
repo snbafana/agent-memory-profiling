@@ -40,7 +40,7 @@ A stage-one source thread supplies evidence. The worker identifies the session t
 
 ## Reproduce the local experiments
 
-The profiling commands work without a model. For the following runs, use Apple silicon with MLX. `python -m profiler.weights` is an optional one-time download of pinned Qwen2.5-1.5B-Instruct 4-bit weights. Skip it when cached. Install Harbor separately with `uv tool install harbor==0.2.0` if needed. See [HARBOR.md](HARBOR.md) for the expected interpreter and offline verifier contract.
+The profiling commands work without a model. For the following runs, use Apple silicon with MLX. `python -m profiler.experiments.weights` is an optional one-time download of pinned Qwen2.5-1.5B-Instruct 4-bit weights. Skip it when cached. Install Harbor separately with `uv tool install harbor==0.2.0` if needed. See [HARBOR.md](HARBOR.md) for the expected interpreter and offline verifier contract.
 
 ```bash
 python -m profiler workspace routing1 --limit 24 --seeds 3
@@ -79,7 +79,7 @@ An explicit store links sessions. Otherwise slots are isolated per session and t
 
 ## Bring your own memory and grader
 
-For fixed task streams, `scenario.load_scenario` accepts one JSON object per line. Labels are stripped before replay. For example:
+For fixed task streams, `tasks.load_scenario` accepts one JSON object per line. Labels are stripped before replay. For example:
 
 ```jsonl
 {"op":"put","slot":"rule","text":"Use blue."}
@@ -87,7 +87,7 @@ For fixed task streams, `scenario.load_scenario` accepts one JSON object per lin
 {"op":"ask","slot":"task","inputs":["brief"],"text":"Which color?","options":["blue","red"],"answer":"blue"}
 ```
 
-Run `python -m profiler scenario demo1 PATH --suppress 0` to compare against dropping the first write. For custom ATIF tools, map each row to zero or more Event objects with `scenario.from_atif(path, interpret)`. Use `compile_stream(events, decide, rewrite)` for explicit dependencies or subclass `timeline.Memory` to change observe, retrieve and update. Keep mutable policy data in ctx.state, and use ctx.read/write/delete for tracked values. Writes commit at step boundaries.
+Run `python -m profiler scenario demo1 PATH --suppress 0` to compare against dropping the first write. For custom ATIF tools, map each row to zero or more Event objects with `tasks.from_atif(path, interpret)`. Use `compile_stream(events, decide, rewrite)` for explicit dependencies or subclass `retrieval.Memory` to change observe, retrieve and update. Keep mutable policy data in ctx.state, and use ctx.read/write/delete for tracked values. Writes commit at step boundaries.
 
 For arbitrary actions, use Replay directly. This example runs without a model or external service:
 

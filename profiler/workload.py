@@ -5,13 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from .ingest import get
-
-
-@dataclass(frozen=True)
-class Note:
-    slot: str
-    label: str
-    text: str
+from .retrieval import Note, select, terms
 
 
 @dataclass(frozen=True)
@@ -28,48 +22,6 @@ class Probe:
     @property
     def key(self):
         return f"{self.family}:{self.trace}:{self.seq}"
-
-
-def terms(text):
-    return set(re.findall(r"[a-z0-9][a-z0-9_+-]{2,}", text.lower())) - {
-        "the",
-        "from",
-        "and",
-        "how",
-        "what",
-        "can",
-        "you",
-        "this",
-        "are",
-        "our",
-        "want",
-        "for",
-        "that",
-        "more",
-        "have",
-        "now",
-        "with",
-        "about",
-        "which",
-        "your",
-        "should",
-        "into",
-        "let",
-        "would",
-        "all",
-        "just",
-        "out",
-        "these",
-        "some",
-        "not",
-        "using",
-        "need",
-        "lets",
-        "make",
-        "when",
-        "there",
-        "but",
-    }
 
 
 def project_notes(summary):
@@ -152,43 +104,6 @@ def cited(db):
             gold = frozenset(labels[tid, seq]).intersection(options)
             if gold and len(notes) > 1:
                 yield Probe("cited", tid, seq, at, q, notes, options, gold)
-
-
-def rank(query, notes):
-    """Binary term frequency with IDF across the currently visible notes."""
-    from math import log
-
-    query = terms(query)
-    tokens = [terms(n.text) for n in notes]
-    freq = Counter(t for s in tokens for t in s.intersection(query))
-
-    def score(i):
-        return (
-            sum(log((1 + len(notes)) / (0.5 + freq[t])) for t in sorted(tokens[i] & query))
-            / (len(tokens[i]) + 6) ** 0.35
-        )
-
-    return [
-        notes[i]
-        for i in sorted(range(len(notes)), key=lambda i: (-score(i), i))
-        if tokens[i] & query
-    ]
-
-
-def select(notes, query, policy, budget):
-    if callable(policy):
-        return policy(notes, query, budget)
-    if policy == "none":
-        return []
-    if policy == "first":
-        return list(notes[:budget])
-    if policy == "recent":
-        return list(reversed(notes[-budget:])) if budget else []
-    if policy == "lexical":
-        return rank(query, notes)[:budget]
-    if policy == "all":
-        return list(notes)
-    raise ValueError(policy)
 
 
 def sweep(probes):

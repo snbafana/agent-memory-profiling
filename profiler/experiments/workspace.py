@@ -10,9 +10,9 @@ from time import perf_counter
 
 import orjson
 
-from .ingest import digest
-from .replay import Outcome, Replay
-from .workload import select
+from ..ingest import digest
+from ..replay import Outcome, Replay
+from ..retrieval import select
 
 
 class LocalChoice:
@@ -80,7 +80,7 @@ def program(ex, decide, policy="lexical", budget=3):
                 ctx.write(n.slot, asdict(n))
             return {"phase": "observe"}
         if ctx.step == 1:
-            from .workload import Note
+            from ..retrieval import Note
 
             visible = [Note(**data) for n in ex.notes if (data := ctx.read(n.slot)) is not None]
             chosen = select(visible, ex.query, policy, budget)

@@ -5,14 +5,15 @@ import pytest
 import zstandard as zstd
 
 from profiler.atif_io import export_trace
-from profiler.audit import audit
-from profiler.edit_case import grade_file, transform
-from profiler.experiment import summarize, trace_record, trials
+from profiler.experiments.audit import audit
+from profiler.experiments.edit_case import grade_file, transform
+from profiler.experiments.timeline import compare, schedule_cases, verify_timeline
+from profiler.experiments.workspace import summarize, trace_record, trials
 from profiler.generic import Access, profile_atif, profile_rows
 from profiler.ingest import connect, get, ingest
 from profiler.profile import graph, lineage, memory_lineage, report
-from profiler.scenario import Event, compile_stream, from_atif, grade, load_scenario
-from profiler.timeline import Memory, compare, schedule_cases, verify_timeline
+from profiler.retrieval import Memory
+from profiler.tasks import Event, compile_stream, from_atif, grade, load_scenario
 from profiler.workload import cited, workspaces
 
 A = "12345678-1234-1234-1234-123456789abc"

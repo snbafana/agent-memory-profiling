@@ -7,79 +7,11 @@ from statistics import mean
 
 import orjson
 
-from .atif_io import export_trace
-from .ingest import digest
-from .replay import Outcome, Replay
-from .scenario import Event, from_atif, personal_cases
-from .workload import Note, select
-
-
-class Memory:
-    """Override any hook. Mutable non-slot state belongs in ctx.state, not on self."""
-
-    def __init__(self, policy="lexical", budget=2):
-        self.policy = policy
-        self.budget = budget
-
-    def observe(self, ctx, event):
-        if event.op == "delete":
-            ctx.delete(event.slot)
-        else:
-            ctx.write(event.slot, event.text)
-
-    def retrieve(self, ctx, query):
-        if self.policy == "none":
-            return []
-        notes = [
-            Note(slot, slot, value)
-            for slot in ctx.live_slots()
-            if (value := ctx.read(slot)) is not None
-        ]
-        return select(notes, query, self.policy, self.budget)
-
-    def update(self, ctx, event, prediction):
-        pass
-
-
-def timeline(events, model, memory):
-    """Every question is a new model context; a policy can write after an answer."""
-    events = tuple(events)
-
-    def agent(ctx):
-        event = events[ctx.step]
-        if event.op in ("put", "delete"):
-            memory.observe(ctx, event)
-            return {"op": event.op}
-        if event.op != "ask":
-            raise ValueError("timeline supports put, delete, ask")
-        from .scenario import ordered
-
-        choices = ordered(event.options, ctx)
-        recalled = memory.retrieve(ctx, event.text)
-        answer, usage = model(
-            event.text, choices, "\n".join(note.text for note in recalled), ctx.rng
-        )
-        if answer not in choices:
-            raise ValueError("invalid answer")
-        memory.update(ctx, event, answer)
-        return {
-            "op": "ask",
-            "prediction": answer,
-            "usage": usage,
-            "loaded": [n.slot for n in recalled],
-        }
-
-    def advance(env, action, rng):
-        env["index"] += 1
-        cost = action.get("usage", {})
-        return Outcome(
-            cost=cost.get("input_tokens", 0) + cost.get("output_tokens", 0),
-            done=env["index"] == len(events),
-        )
-
-    if not events:
-        raise ValueError("no events")
-    return Replay(agent, advance, state=[], env={"index": 0}, max_steps=len(events))
+from ..atif_io import export_trace
+from ..ingest import digest
+from ..retrieval import Memory
+from ..tasks import Event, compile_stream, from_atif
+from .preferences import personal_cases
 
 
 def personal_stream(db, schedule="delayed"):
@@ -177,7 +109,7 @@ def compare(events, model, seeds, arms, ablate=None):
     events, seeds = tuple(events), tuple(seeds)
     rows = []
     for name, policy in arms.items():
-        program = timeline(events, model, policy)
+        program = compile_stream(events, model, memory=policy)
         for seed in seeds:
             base = program.run(seed)
             rows.extend(capture(base, events, seed, name))
@@ -206,8 +138,8 @@ def verify_timeline(rows, events, labels):
 
 
 def run_timeline(db, folder, seeds, harbor, schedule="delayed"):
-    from .experiment import LocalChoice
     from .weights import REV
+    from .workspace import LocalChoice
 
     folder.mkdir(mode=0o700, parents=True, exist_ok=False)
     model = LocalChoice(instruction="Choose the option that best follows the user's preference.")
@@ -235,7 +167,7 @@ def run_timeline(db, folder, seeds, harbor, schedule="delayed"):
         return rows, events, labels
 
     if harbor:
-        from .harbor_bridge import run_trial
+        from ..harbor_bridge import run_trial
 
         result = run_trial(folder / "harbor", play, lambda x: verify_timeline(*x))[
             "verifier_result"

@@ -1,118 +1,12 @@
-"""Replay a stream of memory writes and downstream tasks. Data is never executable."""
+"""Derive preference probes from corrections and later observed notes."""
 
-from dataclasses import dataclass
-from itertools import permutations
 from pathlib import Path
 from statistics import mean
 
 import orjson
 
-from .ingest import SUMMARY, digest, get
-from .replay import Outcome, Replay
-
-
-@dataclass(frozen=True)
-class Event:
-    op: str
-    slot: str
-    text: str = ""
-    inputs: tuple[str, ...] = ()
-    options: tuple[str, ...] = ()
-    evidence: str = ""
-
-
-def load_scenario(path):
-    """One JSON line per operation. Answers are separated before execution."""
-    events = []
-    answers = {}
-    for line in Path(path).read_bytes().splitlines():
-        if not line.strip():
-            continue
-        item = orjson.loads(line)
-        if "answer" in item:
-            answers[len(events)] = item.pop("answer")
-        for field in ("options", "inputs"):
-            if field in item:
-                item[field] = tuple(item[field])
-        events.append(Event(**item))
-    if not events:
-        raise ValueError("empty scenario")
-    return events, answers
-
-
-def from_atif(path, interpret=None):
-    """A mapper can yield any sequence of Event objects for each normalized row."""
-    from .atif_io import iter_trace
-
-    for row in iter_trace(path):
-        if interpret is not None:
-            yield from interpret(row)
-        elif row["kind"] == "text" and row["source"] == "system":
-            for text in SUMMARY.findall(row["text"]):
-                yield Event(
-                    "put", "summary", text, evidence=f"{row['trajectory_id']}:{row['step_id']}"
-                )
-
-
-def ordered(choices, ctx):
-    if len(choices) == 3:
-        return list(tuple(permutations(choices))[ctx.seed % 6])
-    result = list(choices)
-    ctx.rng.shuffle(result)
-    return result
-
-
-def compile_stream(events, decide, rewrite=None):
-    events = tuple(events)
-    if not events:
-        raise ValueError("empty stream")
-
-    def agent(ctx):
-        event = events[ctx.step]
-        action = {"op": event.op, "step": ctx.step}
-        if event.op == "put":
-            ctx.write(event.slot, event.text)
-        elif event.op == "delete":
-            ctx.delete(event.slot)
-        elif event.op in ("merge", "ask"):
-            visible = [v for slot in event.inputs if (v := ctx.read(slot)) is not None]
-            if event.op == "merge":
-                if rewrite:
-                    rewrite(ctx, event, visible)
-                elif visible:
-                    ctx.write(event.slot, "\n".join(visible))
-                else:
-                    ctx.delete(event.slot)
-            else:
-                choices = list(event.options)
-                if not 2 <= len(choices) <= 26 or len(set(choices)) != len(choices):
-                    raise ValueError("need 2-26 distinct choices")
-                choices = ordered(choices, ctx)
-                answer, cost = decide(event.text, choices, "\n".join(visible), ctx.rng)
-                if answer not in choices:
-                    raise ValueError("invalid prediction")
-                action.update(prediction=answer, usage=cost)
-        else:
-            raise ValueError("unknown operation")
-        return action
-
-    def advance(env, action, rng):
-        cost = action.get("usage", {})
-        return Outcome(
-            cost=cost.get("input_tokens", 0) + cost.get("output_tokens", 0),
-            done=action["step"] == len(events) - 1,
-        )
-
-    return Replay(agent, advance, max_steps=len(events))
-
-
-def grade(trace, answers):
-    predictions = {
-        i: s.action["prediction"] for i, s in enumerate(trace.steps) if "prediction" in s.action
-    }
-    if not predictions or predictions.keys() != answers.keys():
-        raise ValueError("need a grade for every question")
-    return mean(int(predictions[k] == v) for k, v in answers.items())
+from ..ingest import digest, get
+from ..tasks import Event, compile_stream
 
 
 # A rubric is a new task, grounded in a historical correction. Never pass the

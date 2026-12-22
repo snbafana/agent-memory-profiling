@@ -6,17 +6,11 @@ from pathlib import Path
 
 import orjson
 
-from .experiment import LocalChoice, run_local
+from .experiments.preferences import evaluate, personal_cases, verify
+from .experiments.workspace import LocalChoice, run_local
 from .ingest import HOME, OUT, connect, ingest
 from .profile import experiments, lineage, markdown, memory_lineage, report
-from .scenario import (
-    compile_stream,
-    evaluate,
-    grade,
-    load_scenario,
-    personal_cases,
-    verify,
-)
+from .tasks import compile_stream, grade, load_scenario
 from .workload import workspaces
 
 
@@ -72,7 +66,7 @@ def main():
     if cmd == "ingest":
         result = ingest(db, args.home.expanduser().resolve())
     elif cmd == "audit":
-        from .audit import audit
+        from .experiments.audit import audit
 
         result = audit(db, out, args.runs)
     elif cmd == "atif":
@@ -112,11 +106,11 @@ def main():
         if args.seeds < 1:
             raise ValueError("expected positive seeds")
         if cmd == "edit":
-            from .edit_case import run_edit
+            from .experiments.edit_case import run_edit
 
             result = run_edit(db, run, args.seeds)
         elif cmd == "timeline":
-            from .timeline import run_timeline
+            from .experiments.timeline import run_timeline
 
             result = run_timeline(db, run, args.seeds, args.harbor, args.schedule)
         elif cmd == "workspace":

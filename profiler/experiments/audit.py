@@ -6,9 +6,9 @@ from statistics import mean
 
 import orjson
 
-from .experiment import summarize
-from .ingest import digest, get
-from .scenario import verify
+from ..ingest import digest, get
+from .preferences import verify
+from .workspace import summarize
 
 
 def require(test, reason):

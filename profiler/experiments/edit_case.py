@@ -6,8 +6,8 @@ from statistics import mean
 
 import orjson
 
-from .ingest import digest
-from .replay import Outcome, Replay
+from ..ingest import digest
+from ..replay import Outcome, Replay
 
 
 def parts(text):
@@ -78,9 +78,7 @@ def execute(data, model, seeds):
             from itertools import permutations
 
             opts = list(list(permutations(opts))[ctx.state["order"] % 6])
-            selected, usage = model(
-                "User request: " + q, opts, ctx.read("brief", ""), ctx.rng
-            )
+            selected, usage = model("User request: " + q, opts, ctx.read("brief", ""), ctx.rng)
             ctx.state["mode"] = choices[selected]
             return {"mode": choices[selected], "usage": usage}
         if ctx.step == 3 and ctx.state["mode"] == "new":
@@ -135,8 +133,8 @@ def execute(data, model, seeds):
 
 
 def run_edit(db, folder, seeds):
-    from .experiment import LocalChoice
-    from .harbor_bridge import run_trial
+    from ..harbor_bridge import run_trial
+    from .workspace import LocalChoice
 
     model = LocalChoice(
         instruction="Pick the editing operation requested by this user. Honor saved preferences."
