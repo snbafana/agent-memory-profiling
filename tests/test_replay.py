@@ -218,9 +218,9 @@ def test_redundant_information_in_policy_state_gets_no_memory_credit():
 
 
 def test_store_rolls_back_recency_and_hidden_reads_do_not_warm_it():
-    from profiler.memory import InMemory
+    from profiler.memory import Memory
 
-    class LRU(InMemory):
+    class LRU(Memory):
         def read(self, slot):
             item = super().read(slot)
             if item:

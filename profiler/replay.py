@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from random import Random
 from typing import Any
 
-from .memory import InMemory, MemoryStore, Write
+from .memory import Memory, Write
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class Outcome:
 class _Checkpoint:
     env: Any
     state: Any
-    snapshot: Any
+    snapshot: Memory
     rng_state: object
 
 
@@ -180,24 +180,24 @@ class Replay:
     env: Any = field(default_factory=dict)
     state: Any = field(default_factory=dict)
     max_steps: int = 100
-    store: Callable[[], MemoryStore] = InMemory
+    store: Callable[[], Memory] = Memory
 
     def run(self, seed: int = 0) -> Trace:
         return self._run(seed, None, (), None)
 
     def _run(self, seed, start, prefix, target):
-        store = self.store()
         rng = Random(seed)
         if start is None:
+            store = self.store()
             env, state = deepcopy((self.env, self.state))
         else:
             env, state = deepcopy((start.env, start.state))
-            store.restore(start.snapshot)
+            store = start.snapshot.fork()
             rng.setstate(start.rng_state)
         # Share immutable events and private snapshots, not user-visible mutable payloads.
         steps = [replace(s, action=deepcopy(s.action), outcome=deepcopy(s.outcome)) for s in prefix]
         for i in range(len(prefix), self.max_steps):
-            before = _Checkpoint(*deepcopy((env, state)), store.snapshot(), rng.getstate())
+            before = _Checkpoint(*deepcopy((env, state)), store.fork(), rng.getstate())
             ctx = Context(i, state, rng, store, target, seed)
             action = deepcopy(self.agent(ctx))
             outcome = self.task(env, deepcopy(action), rng)
@@ -209,7 +209,9 @@ class Replay:
                 if not any(r.hidden for r in reads) and not any(w.suppressed for w in writes):
                     raise ValueError("target event was not reproduced at the checkpoint")
                 target = None
-            store.commit(tuple(w for w in writes if not w.suppressed))
+            for write in writes:
+                if not write.suppressed:
+                    store.write(write)
             steps.append(Step(action, deepcopy(outcome), reads, writes, before))
             if outcome.done:
                 return Trace(seed, tuple(steps), env, state, self)

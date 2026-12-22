@@ -1,39 +1,50 @@
+import json
+import subprocess
+from pathlib import Path
+
 import pytest
 
-from profiler.retrieval import Memory
-from profiler.tasks import compile_stream, curate, grade
+from profiler.ingest import Event, read_log
+from profiler.tasks import export_harbor, sample
 
 
-def test_labels_are_not_visible_and_earlier_notes_can_backfill():
-    events, answers = curate(
-        [
-            {"op": "put", "slot": "old", "text": "red"},
-            {"op": "put", "slot": "new", "text": "blue"},
-            {
-                "op": "ask",
-                "slot": "choice",
-                "text": "color?",
-                "options": ["red", "blue"],
-                "answer": "blue",
-            },
-        ]
-    )
-
-    def predict(query, choices, context, rng):
-        assert query == "color?"
-        return context, {}
-
-    assert "answer" not in vars(events[-1])
-    base = compile_stream(events, predict, memory=Memory("recent", 1)).run()
-    branch = base.branch(suppress=base.steps[1].writes[0])
-    assert grade(base, answers) == 1 and grade(branch, answers) == 0
-    assert base.steps[-1].action["loaded"] == ["new"]
-    assert branch.steps[-1].action["loaded"] == ["old"]
-    hidden = base.branch(hide=base.steps[-1].reads[-1])
-    assert hidden.steps[-1].action["loaded"] == ["old"]
+def test_sampling_uses_only_prior_loads_in_this_session():
+    rows = [
+        Event("a", 0, "load", "k", "old"),
+        Event("b", 1, "load", "k", "other"),
+        Event("a", 2, "prompt", value="question"),
+        Event("a", 3, "load", "k", "new"),
+    ]
+    assert sample(rows)[0]["context"] == ["old"]
+    assert sample(rows * 40, 3, 7) == sample(iter(rows * 40), 3, 7)
+    assert len(sample(rows * 40, 3, 7)) == 3
 
 
-@pytest.mark.parametrize("answer", ["invalid", None])
-def test_bad_labels_rejected_before_running(answer):
-    with pytest.raises(ValueError, match="label"):
-        curate([{"op": "ask", "slot": "q", "text": "?", "options": ["a", "b"], "answer": answer}])
+def test_pair_and_verifier(tmp_path):
+    candidates = sample(read_log(Path(__file__).parents[1] / "examples/demo.ndjson"))
+    out = tmp_path / "pairs"
+    with pytest.raises(ValueError, match="approved"):
+        export_harbor(candidates, out)
+    candidates[0].update(approved=True, answer="8080")
+    assert export_harbor(candidates, out) == 2
+    a, b = sorted(out.iterdir())
+    assert (a / "instruction.md").read_text() == (b / "instruction.md").read_text()
+    assert (a / "environment/notes.txt").is_file()
+    assert not (b / "environment/notes.txt").exists()
+    assert json.loads((b / "tests/expected.json").read_text()) == "8080"
+    assert "8080" not in (a / "instruction.md").read_text()
+
+    # Remap the container paths to an isolated directory, keeping the verifier intact.
+    def run(script):
+        source = (a / script).read_text()
+        for path in ["/work/", "/tests/", "/logs/verifier/"]:
+            source = source.replace(path, "./")
+        subprocess.run(["sh", "-ec", source], cwd=a / "tests", check=True)
+
+    run("tests/test.sh")
+    assert (a / "tests/reward.txt").read_text() == "0"
+    run("solution/solve.sh")
+    run("tests/test.sh")
+    assert (a / "tests/reward.txt").read_text() == "1"
+    with pytest.raises(FileExistsError):
+        export_harbor(candidates, out)

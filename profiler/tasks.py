@@ -1,148 +1,100 @@
-"""Replay a stream of memory writes and downstream tasks. Data is never executable."""
+"""Mine prompts with prior loads only. A human supplies each independent answer key."""
 
-from dataclasses import dataclass
-from itertools import permutations
+import base64
+import json
 from pathlib import Path
-from statistics import mean
-
-import orjson
-
-from .ingest import SUMMARY
-from .memory import InMemory
-from .replay import Outcome, Replay
-from .retrieval import MemoryPolicy
+from random import Random
 
 
-@dataclass(frozen=True)
-class Event:
-    op: str
-    slot: str
-    text: str = ""
-    inputs: tuple[str, ...] = ()
-    options: tuple[str, ...] = ()
-    evidence: str = ""
-
-
-def load_scenario(path):
-    """One JSON line per operation. Answers are separated before execution."""
-    with Path(path).open("rb") as stream:
-        return curate(orjson.loads(line) for line in stream if line.strip())
-
-
-def curate(rows):
-    """Freeze a sequence of task records, keeping the answer key out of replay."""
-    events = []
-    answers = {}
-    for row in rows:
-        item = dict(row)
-        if "answer" in item:
-            answers[len(events)] = item.pop("answer")
-        for field in ("options", "inputs"):
-            if field in item:
-                if not isinstance(item[field], (list, tuple)) or not all(
-                    isinstance(v, str) for v in item[field]
-                ):
-                    raise ValueError("expected a list of strings")
-                item[field] = tuple(item[field])
-        event = Event(**item)
-        if event.op not in ("put", "delete", "ask", "merge") or not event.slot:
-            raise ValueError("invalid event")
-        if event.op == "ask":
-            if answers.get(len(events)) not in event.options:
-                raise ValueError("expected a label from the task options")
-        elif len(events) in answers:
-            raise ValueError("only questions can have answers")
-        events.append(event)
-    if not answers:
-        raise ValueError("expected at least one graded question")
-    return events, answers
-
-
-def from_atif(path, interpret=None):
-    """A mapper can yield any sequence of Event objects for each normalized row."""
-    from .atif_io import iter_trace
-
-    for row in iter_trace(path):
-        if interpret is not None:
-            yield from interpret(row)
-        elif row["kind"] == "text" and row["source"] == "system":
-            for text in SUMMARY.findall(row["text"]):
-                yield Event(
-                    "put", "summary", text, evidence=f"{row['trajectory_id']}:{row['step_id']}"
-                )
-
-
-def ordered(choices, ctx):
-    if len(choices) == 3:
-        return list(tuple(permutations(choices))[ctx.seed % 6])
-    result = list(choices)
-    ctx.rng.shuffle(result)
-    return result
-
-
-def compile_stream(
-    events, decide, rewrite=None, *, memory: MemoryPolicy | None = None, store=InMemory
-):
-    """Replay fixed inputs and recompute derived notes. Explicit input slots bypass ranking."""
-    events = tuple(events)
-    if not events:
-        raise ValueError("empty stream")
-
-    def agent(ctx):
-        event = events[ctx.step]
-        action = {"op": event.op, "step": ctx.step}
-        if event.op in ("put", "delete"):
-            if memory is not None:
-                memory.observe(ctx, event)
-            elif event.op == "put":
-                ctx.write(event.slot, event.text)
-            else:
-                ctx.delete(event.slot)
-        elif event.op in ("merge", "ask"):
-            if event.op == "ask" and memory is not None and not event.inputs:
-                recalled = memory.retrieve(ctx, event.text)
-                visible = [note.text for note in recalled]
-                action["loaded"] = [note.slot for note in recalled]
-            else:
-                pairs = [(k, v) for k in event.inputs if (v := ctx.read(k)) is not None]
-                action["loaded"] = [k for k, _ in pairs]
-                visible = [v for _, v in pairs]
-            if event.op == "merge":
-                if rewrite:
-                    rewrite(ctx, event, visible)
-                elif visible:
-                    ctx.write(event.slot, "\n".join(visible))
-                else:
-                    ctx.delete(event.slot)
-            else:
-                choices = list(event.options)
-                if not 2 <= len(choices) <= 26 or len(set(choices)) != len(choices):
-                    raise ValueError("need 2-26 distinct choices")
-                choices = ordered(choices, ctx)
-                answer, cost = decide(event.text, choices, "\n".join(visible), ctx.rng)
-                if answer not in choices:
-                    raise ValueError("invalid prediction")
-                if memory is not None:
-                    memory.update(ctx, event, answer)
-                action.update(prediction=answer, usage=cost)
+def sample(events, count=10, seed=0):
+    """Seeded reservoir sample. Never backfill an earlier prompt with a later answer."""
+    if count < 1:
+        raise ValueError("sample size must be positive")
+    prompts, context = [], {}
+    seen = 0
+    rng = Random(seed)
+    for e in events:
+        if e.kind == "load" and e.value is not None and e.hit is not False:
+            context.setdefault(e.session, {})[e.store, e.slot] = e.value
+        if e.kind != "prompt":
+            continue
+        seen += 1
+        i = rng.randrange(seen) if seen > count else seen - 1
+        if i >= count:
+            continue
+        candidate = {
+            "session": e.session,
+            "step": e.step,
+            "prompt": e.value,
+            "context": list(context.get(e.session, {}).values()),
+            "answer": None,
+            "approved": False,
+        }
+        if i == len(prompts):
+            prompts.append(candidate)
         else:
-            raise ValueError("unknown operation")
-        return action
-
-    def advance(env, action, rng):
-        cost = action.get("usage", {})
-        return Outcome(
-            cost=cost.get("input_tokens", 0) + cost.get("output_tokens", 0),
-            done=action["step"] == len(events) - 1,
-        )
-
-    return Replay(agent, advance, max_steps=len(events), store=store)
+            prompts[i] = candidate
+    return prompts
 
 
-def grade(trace, answers):
-    predictions = {
-        i: s.action["prediction"] for i, s in enumerate(trace.steps) if "prediction" in s.action
-    }
-    if not predictions or predictions.keys() != answers.keys():
-        raise ValueError("need a grade for every question")
-    return mean(int(predictions[k] == v) for k, v in answers.items())
+def export_harbor(candidates, dest):
+    """Create an isolated exact-answer task pair per approved prompt. Never run trace code."""
+    tasks = [c for c in candidates if c.get("approved") is True]
+    if not tasks:
+        raise ValueError("no approved tasks")
+    for c in tasks:
+        if not all(isinstance(c.get(k), str) and c[k].strip() for k in ("prompt", "answer")):
+            raise ValueError("a prompt and independent answer are required")
+        if len(c["answer"].encode()) > 65536:
+            raise ValueError("answer too long")
+        if (
+            not isinstance(c.get("context"), list)
+            or not c["context"]
+            or not all(isinstance(s, str) and s.strip() for s in c["context"])
+        ):
+            raise ValueError("paired tasks need nonempty context")
+    dest = Path(dest)
+    dest.mkdir(parents=True, mode=0o700, exist_ok=False)
+    for i, c in enumerate(tasks):
+        for arm in ("with", "without"):
+            task = dest / f"task-{i:04d}-{arm}"
+            for sub in ("environment", "tests", "solution"):
+                (task / sub).mkdir(parents=True)
+            (task / "task.toml").write_text("[environment]\nallow_internet = false\n")
+            prompt = (
+                c["prompt"]
+                + "\n\nUse /work/notes.txt if available. Write only the answer to /work/answer.txt.\n"
+            )
+            (task / "instruction.md").write_text(prompt)
+            env = task / "environment"
+            (env / "Dockerfile").write_text("FROM python:3.12-slim\nWORKDIR /work\n")
+            if arm == "with":
+                (env / "notes.txt").write_text("\n".join(c["context"]))
+                with (env / "Dockerfile").open("a") as f:
+                    f.write("COPY notes.txt /work/notes.txt\n")
+            (task / "tests/expected.json").write_text(json.dumps(c["answer"]))
+            (task / "tests/test.sh").write_text(VERIFY)
+            # The reference answer is data, never interpolated into the shell.
+            (task / "solution/solve.sh").write_text(
+                "#!/bin/sh\nprintf %s '"
+                + base64.b64encode(c["answer"].encode()).decode()
+                + "' | base64 -d > /work/answer.txt\n"
+            )
+            for script in ("solution/solve.sh", "tests/test.sh"):
+                (task / script).chmod(0o700)
+    return len(tasks) * 2
+
+
+VERIFY = """#!/bin/sh
+set -eu
+python3 -I - <<'PY'
+import json
+from pathlib import Path
+
+answer = Path('/work/answer.txt')
+expected = json.loads(Path('/tests/expected.json').read_text())
+ok = (not answer.is_symlink() and answer.is_file()
+      and answer.stat().st_size <= 65536 and answer.read_bytes().strip() == expected.encode().strip())
+Path('/logs/verifier/reward.txt').write_text('1' if ok else '0')
+PY
+"""

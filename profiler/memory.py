@@ -1,8 +1,9 @@
 """Versioned storage for a single replay. See Replay for step and branch semantics."""
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -23,40 +24,25 @@ class Write:
     def value(self) -> Any:
         return None if self.tombstone else json.loads(self.data)
 
-
-class MemoryStore(Protocol):
-    """A zero-argument factory creates an isolated instance for each run or branch.
-
-    Reads see the pre-action snapshot. Restore must also rewind indexes, recency,
-    and any state affecting selection. Snapshot tokens must survive later commits.
-    """
-
-    def read(self, slot: str) -> Write | None: ...
-    def live_slots(self) -> list[str]: ...
-    def commit(self, writes: tuple[Write, ...]) -> None: ...
-    def snapshot(self) -> Any: ...
-    def restore(self, snapshot: Any) -> None: ...
+    def __deepcopy__(self, memo):
+        return self  # immutable versions are shared between branches
 
 
-class InMemory:
-    """Reference store. Overwriting moves a key to the end of the insertion order."""
+class Memory:
+    """Override read/write to change storage. Fork must isolate all mutable state."""
 
     def __init__(self):
         self.slots: dict[str, Write] = {}
 
-    def read(self, slot):
+    def read(self, slot: str) -> Write | None:
         return self.slots.get(slot)
 
+    def write(self, version: Write) -> None:
+        self.slots.pop(version.slot, None)
+        self.slots[version.slot] = version
+
+    def fork(self):
+        return deepcopy(self)
+
     def live_slots(self):
-        return [key for key, value in self.slots.items() if not value.tombstone]
-
-    def commit(self, writes):
-        for write in writes:
-            self.slots.pop(write.slot, None)
-            self.slots[write.slot] = write
-
-    def snapshot(self):
-        return self.slots.copy()
-
-    def restore(self, snapshot):
-        self.slots = snapshot.copy()
+        return [key for key, version in self.slots.items() if not version.tombstone]

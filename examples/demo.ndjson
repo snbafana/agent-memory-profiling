@@ -1,0 +1,6 @@
+{"session":"a","step":0,"kind":"write","store":"team","slot":"port","value":"Use port 8080"}
+{"session":"b","step":0,"kind":"read","store":"team","slot":"port","hit":true}
+{"session":"b","step":1,"kind":"write","store":"team","slot":"runbook","value":"Listen on 8080"}
+{"session":"c","step":0,"kind":"load","store":"team","slot":"runbook","value":"Listen on 8080","tokens":5}
+{"session":"c","step":1,"kind":"prompt","value":"Read notes.txt if present. Which port should the service listen on? Give the number."}
+{"session":"a","step":2,"kind":"write","store":"team","slot":"port","value":"Use port 9000"}
