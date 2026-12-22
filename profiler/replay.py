@@ -13,24 +13,7 @@ from dataclasses import dataclass, field, replace
 from random import Random
 from typing import Any
 
-
-@dataclass(frozen=True)
-class Write:
-    """A version is identified within a trace by (step, index), never by its value."""
-
-    step: int
-    index: int
-    slot: str
-    data: bytes | None = field(repr=False)
-    suppressed: bool = False
-
-    @property
-    def tombstone(self) -> bool:
-        return self.data is None
-
-    @property
-    def value(self) -> Any:
-        return None if self.tombstone else json.loads(self.data)
+from .memory import InMemory, MemoryStore, Write
 
 
 @dataclass(frozen=True)
@@ -58,31 +41,30 @@ class Outcome:
 class _Checkpoint:
     env: Any
     state: Any
-    slots: dict[str, Write]
+    snapshot: Any
     rng_state: object
 
 
 class Context:
-    def __init__(self, step, state, rng, slots, target, seed=0):
+    def __init__(self, step, state, rng, store, target, seed=0):
         self.step = step
         self.seed = seed
         self.state = state
         self.rng = rng
-        self._slots = slots
+        self._store = store
         self._target = target
         self._reads: list[Read] = []
         self._writes: list[Write] = []
 
     def live_slots(self):
         """Committed keys, in order of last successful write."""
-        writes = sorted(self._slots.values(), key=lambda w: (w.step, w.index))
-        return [w.slot for w in writes if not w.tombstone]
+        return self._store.live_slots()
 
     def read(self, slot: str, default=None):
         index = len(self._reads)
         target = self._target
         hidden = isinstance(target, Read) and target.index == index and target.slot == slot
-        source = None if hidden else self._slots.get(slot)
+        source = None if hidden else self._store.read(slot)
         read = Read(self.step, index, slot, source, hidden)
         self._reads.append(read)
         return source.value if read.hit else default
@@ -198,21 +180,25 @@ class Replay:
     env: Any = field(default_factory=dict)
     state: Any = field(default_factory=dict)
     max_steps: int = 100
+    store: Callable[[], MemoryStore] = InMemory
 
     def run(self, seed: int = 0) -> Trace:
-        start = _Checkpoint(self.env, self.state, {}, Random(seed).getstate())
-        return self._run(seed, start, (), None)
+        return self._run(seed, None, (), None)
 
     def _run(self, seed, start, prefix, target):
-        env, state = deepcopy((start.env, start.state))
-        slots = start.slots.copy()
-        rng = Random(0)
-        rng.setstate(start.rng_state)
+        store = self.store()
+        rng = Random(seed)
+        if start is None:
+            env, state = deepcopy((self.env, self.state))
+        else:
+            env, state = deepcopy((start.env, start.state))
+            store.restore(start.snapshot)
+            rng.setstate(start.rng_state)
         # Share immutable events and private snapshots, not user-visible mutable payloads.
         steps = [replace(s, action=deepcopy(s.action), outcome=deepcopy(s.outcome)) for s in prefix]
         for i in range(len(prefix), self.max_steps):
-            before = _Checkpoint(*deepcopy((env, state)), slots.copy(), rng.getstate())
-            ctx = Context(i, state, rng, slots, target, seed)
+            before = _Checkpoint(*deepcopy((env, state)), store.snapshot(), rng.getstate())
+            ctx = Context(i, state, rng, store, target, seed)
             action = deepcopy(self.agent(ctx))
             outcome = self.task(env, deepcopy(action), rng)
             if self.policy is not None:
@@ -223,9 +209,7 @@ class Replay:
                 if not any(r.hidden for r in reads) and not any(w.suppressed for w in writes):
                     raise ValueError("target event was not reproduced at the checkpoint")
                 target = None
-            for write in writes:
-                if not write.suppressed:
-                    slots[write.slot] = write
+            store.commit(tuple(w for w in writes if not w.suppressed))
             steps.append(Step(action, deepcopy(outcome), reads, writes, before))
             if outcome.done:
                 return Trace(seed, tuple(steps), env, state, self)

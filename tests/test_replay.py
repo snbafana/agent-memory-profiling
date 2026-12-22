@@ -215,3 +215,31 @@ def test_redundant_information_in_policy_state_gets_no_memory_credit():
     (pair,) = replay.paired([0], suppress=lambda t: t.steps[0].writes[0])
     assert pair.baseline.metrics["hits"] == pair.branch.metrics["misses"] == 1
     assert pair.baseline.score == 1 and pair.delta == 0
+
+
+def test_store_rolls_back_recency_and_hidden_reads_do_not_warm_it():
+    from profiler.memory import InMemory
+
+    class LRU(InMemory):
+        def read(self, slot):
+            item = super().read(slot)
+            if item:
+                self.slots[slot] = self.slots.pop(slot)
+            return item
+
+    def agent(ctx):
+        if ctx.step == 0:
+            ctx.write("first", 1)
+            ctx.write("second", 2)
+            assert ctx.read("first") is None
+        elif ctx.step == 1:
+            ctx.read("first")
+        else:
+            return ctx.live_slots()
+
+    initial = Replay(agent, lambda env, a, rng: Outcome(done=a is not None), store=LRU).run()
+    read = initial.steps[1].reads[0]
+    for _ in range(2):
+        assert initial.branch(hide=read).steps[-1].action == ["first", "second"]
+        assert initial.branch(suppress=initial.steps[0].writes[0]).steps[-1].action == ["second"]
+        assert initial.steps[-1].action == ["second", "first"]
