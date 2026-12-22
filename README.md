@@ -1,50 +1,27 @@
 # Agent Memory Profiler
 
-**Given the tasks my agent actually runs, what should it remember, retrieve on demand, or forget?**
+Agent Memory Profiler is a Python library for measuring how memory affects an agent's performance on the tasks it actually runs.
 
-I think about agent memory as a cache. A cache hit tells you the agent found a note. It doesn't tell you whether that note helped, wasted tokens, or made the answer worse.
+You can use it to:
 
-This profiler traces how information moves across sessions. To test whether a memory mattered, you can replay a task without one read or write and compare the outcome and cost.
+- Trace which sessions wrote a memory, which sessions read it, and how it changed over time.
+- [Replay a task](tests/test_replay.py) without a specific read or write and compare the outcome and cost.
+- Sample prompts from your traces and create paired [Harbor](https://github.com/harbor-framework/harbor) tasks with and without the notes the agent saw.
 
-## Why replay the write?
+## Quickstart
 
-Say one session saves the port a service runs on. A second session reads it and writes a runbook. A third uses the runbook to answer a question.
-
-```mermaid
-flowchart LR
-    A[Session A] -->|saves| P[Port 8080]
-    P -->|read by| B[Session B]
-    B -->|writes| R[Runbook]
-    R -->|used by| C[Session C]
-```
-
-Removing the original note right before C runs tells you very little. The port is already in the runbook. Suppress A's write instead, let B rebuild the runbook, and see whether C still gets the port right.
-
-## Try it
-
-From the repo root with Python 3.12 or 3.13, no model or API key needed:
+Run the [example trace](examples/demo.ndjson) from the repo root with Python 3.12 or 3.13. No model or API key is required.
 
 ```bash
 python3 -m profiler inspect examples/demo.ndjson .private/demo
 ```
 
-Open `.private/demo/graph.md` to see the path above. `profile.json` contains the full graph. `candidates.json` contains the question and the notes loaded before it.
+Open `.private/demo/graph.md` to see how one session saves port 8080, another copies it into a runbook, and a third reads the runbook. To test whether the original write mattered, suppress it and replay from there. Removing the note at the last step leaves the answer in the runbook.
 
-The trace shows what the agent saw. Measuring the effect takes a grader. You can [replay a task](tests/test_replay.py) with your own [memory implementation](profiler/memory.py) (`read`, `write`, `fork`), or export paired Harbor tasks with and without the notes.
-
-<details>
-<summary>Use your own traces or export Harbor tasks</summary>
-
-Follow the [example event log](examples/demo.ndjson), or run `uv sync --extra atif` and use `uv run python -m profiler inspect --atif TRACE OUTPUT`. The [ATIF adapter](profiler/ingest.py) reads `step.extensions["local.memory-profiler"].accesses` or accepts a custom mapper.
-
-Review each candidate, add an exact `answer` (`"8080"` for the demo), and set `approved` to `true`. Then run:
+The full graph is in `profile.json`. To export the example as two Harbor tasks, set `"answer": "8080"` and `"approved": true` in `candidates.json`, then run:
 
 ```bash
 python3 -m profiler harbor .private/demo/candidates.json .private/tasks
 ```
 
-This creates two tasks per approved question. It doesn't run them. Use a fresh output directory for each run and keep real traces private.
-
-[Offline Harbor bridge](HARBOR.md) · [Original Codex experiments](https://github.com/snbafana/agent-memory-profiling/tree/prototype)
-
-</details>
+For your own workloads, use the [ATIF adapter](profiler/ingest.py) or implement `read`, `write`, and `fork` on [Memory](profiler/memory.py). Keep real traces and generated tasks private.
